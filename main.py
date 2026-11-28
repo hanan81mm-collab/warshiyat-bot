@@ -157,9 +157,11 @@ async def myid(update, context):
 async def post(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
-    if not await is_group_admin(context, chat_id, update.effective_user.id):
-        await update.message.reply_text("🌷 عذرًا، نشر القائمة خاص بمشرفات المجموعة.")
-        return
+    # في القناة، نقبلو مباشرة، خاطر غير الأدمن يقدر ينشر في القناة
+    if update.effective_chat.type != "channel":
+        if not await is_group_admin(context, chat_id, update.effective_user.id):
+            await update.message.reply_text("🌷 عذرًا، نشر القائمة خاص بمشرفات المجموعة.")
+            return
     list_id, title, is_open, active = get_active_list(chat_id, thread_id)
     await update.message.reply_text(build_panel(list_id), reply_markup=keyboard(list_id), parse_mode=ParseMode.HTML)
 
@@ -214,104 +216,4 @@ async def handle_buttons(update, context):
                 return
             con.execute("INSERT INTO queue_members (list_id, chat_id, user_id, name, role, status) VALUES (?, ?, ?, ?, ?, 'waiting')", (list_id, chat_id, user.id, user.full_name, role))
         await query.answer("تم تسجيلك بنجاح 🌷")
-        await query.message.reply_text(f"🌷 تم تسجيلكِ يا {escape(user.full_name)}\n📖 الصفة: {role}\n🤍 بارك الله فيكِ.", parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
-        await refresh_panel(query.message, list_id)
-        if role == "قارئة":
-            current = get_current_reader(list_id)
-            if current and current[0] == user.id:
-                await notify_current(context, list_id, thread_id)
-        return
-    if action == "delete_me":
-        with connect() as con:
-            row = con.execute("SELECT role, status FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, user.id)).fetchone()
-            if row:
-                con.execute("DELETE FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, user.id))
-        if not row:
-            await query.answer("اسمك غير موجود في القائمة.", show_alert=True)
-            return
-        await query.answer("تم حذف اسمك 🌷")
-        await query.message.reply_text("🗑️ تم حذف اسمك من القائمة.", message_thread_id=thread_id if thread_id else None)
-        await refresh_panel(query.message, list_id)
-        if row[0] == "قارئة" and row[1] == "waiting":
-            await notify_current(context, list_id, thread_id)
-        return
-    if action == "done":
-        current = get_current_reader(list_id)
-        if not current:
-            await query.answer("لا توجد قارئة عليها الدور الآن.", show_alert=True)
-            return
-        if current[0] != user.id:
-            await query.answer("🌷 ليس دورك الآن. انتظري دورك.", show_alert=True)
-            return
-        with connect() as con:
-            con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, user.id))
-        await query.answer("تقبل الله منكِ 🌸")
-        await query.message.reply_text(f"🌸 تقبل الله منكِ يا {escape(user.full_name)}\nانتقل الدور إلى القارئة التالية بإذن الله.", parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
-        await refresh_panel(query.message, list_id)
-        await notify_current(context, list_id, thread_id)
-        return
-    admin_actions = ("admin_next", "close_list", "open_list", "new_list")
-    if action in admin_actions:
-        if not await is_group_admin(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بمشرفات المجموعة.", show_alert=True)
-            return
-    if action == "admin_next":
-        current = get_current_reader(list_id)
-        if not current:
-            await query.answer("لا توجد قارئة حالية.", show_alert=True)
-            return
-        with connect() as con:
-            con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
-        await query.answer("تم الانتقال للطالبة التالية.")
-        await query.message.reply_text("⏭️ تم تجاوز الدور والانتقال إلى الطالبة التالية.", message_thread_id=thread_id if thread_id else None)
-        await refresh_panel(query.message, list_id)
-        await notify_current(context, list_id, thread_id)
-        return
-    if action == "close_list":
-        with connect() as con:
-            con.execute("UPDATE reading_lists SET is_open = 0 WHERE id = ?", (list_id,))
-        await query.answer("🔒 تم إغلاق القائمة.")
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "open_list":
-        with connect() as con:
-            con.execute("UPDATE reading_lists SET is_open = 1 WHERE id = ?", (list_id,))
-        await query.answer("🔓 تم فتح القائمة.")
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "new_list":
-        with connect() as con:
-            con.execute("UPDATE reading_lists SET is_active = 0 WHERE chat_id = ? AND thread_id = ? AND is_active = 1", (chat_id, thread_id))
-            number = con.execute("SELECT COUNT(*) FROM reading_lists WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)).fetchone()[0] + 1
-            new_title = f"قائمة ورشيات رقم {number}"
-            con.execute("INSERT INTO reading_lists (chat_id, thread_id, title, is_open, is_active) VALUES (?, ?, ?, 1, 1)", (chat_id, thread_id, new_title))
-            new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-        await query.answer("🌷 تم إنشاء قائمة جديدة.")
-        await query.message.reply_text("🌸 <b>تم إنشاء قائمة جديدة بنجاح!</b>\n📚 القائمة السابقة محفوظة ولن تُحذف.\n🌷 يمكن للطالبات الجدد التسجيل الآن.\n\n" + build_panel(new_id), reply_markup=keyboard(new_id), parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
-        return
-
-def main():
-    if not TOKEN:
-        raise RuntimeError("ضعي رمز البوت الحقيقي في TOKEN أولًا.")
-    init_db()
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler("myid", myid))
-    app.add_handler(CommandHandler("post", post))
-    app.add_handler(CommandHandler("archives", archives))
-    app.add_handler(CallbackQueryHandler(handle_buttons))
-    print("🌿 بوت ورشيات طريق التوبة يعمل الآن...")
-    app.run_polling()
-
-flask_app = Flask(__name__)
-@flask_app.route('/')
-def home():
-    return "Bot is running"
-def run_flask():
-    flask_app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-threading.Thread(target=run_flask, daemon=True).start()
-if __name__ == "__main__":
-    import asyncio
-    asyncio.set_event_loop(asyncio.new_event_loop())
-    main()
+        await query.message.reply_text(f"🌷 تم تسجيلكِ يا {escape(user.full_name)}\n📖 الصفة:
