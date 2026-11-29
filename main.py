@@ -56,6 +56,7 @@ def keyboard(list_id):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🌷 سجّلي اسمي", callback_data=f"register_reader:{list_id}"), InlineKeyboardButton("🎧 مستمعة", callback_data=f"register_listener:{list_id}")],
         [InlineKeyboardButton("🌸 قرأت", callback_data=f"done:{list_id}"), InlineKeyboardButton("🗑️ احذف اسمي", callback_data=f"delete_me:{list_id}")],
+        [InlineKeyboardButton("📖 لم تقرأ", callback_data=f"not_read:{list_id}")],
         [InlineKeyboardButton("⏭️ الطالبة التالية", callback_data=f"admin_next:{list_id}")],
         [InlineKeyboardButton("🔒 إغلاق القائمة", callback_data=f"close_list:{list_id}"), InlineKeyboardButton("🔓 فتح القائمة", callback_data=f"open_list:{list_id}")],
         [InlineKeyboardButton("🌷 قائمة جديدة", callback_data=f"new_list:{list_id}")]
@@ -89,6 +90,8 @@ def build_panel(list_id):
         for number, (user_id, name, role, status) in enumerate(readers, 1):
             if status == "done":
                 state = "✅ قرأت"
+            elif status == "not_read":
+                state = "لم تقرأ 📖"
             elif current and user_id == current[0]:
                 state = "🌹 دورها الآن"
             else:
@@ -212,10 +215,25 @@ async def handle_buttons(update, context):
             await query.answer("اسمك غير موجود في القائمة.", show_alert=True)
             return
         await query.answer("تم حذف اسمك 🌷")
-        await query.message.reply_text("🗑️ تم حذف اسمك من القائمة.", message_thread_id=thread_id if thread_id else None)
+        await query.message.reply_text("🗑 تم حذف اسمك من القائمة.", message_thread_id=thread_id if thread_id else None)
         await refresh_panel(query.message, list_id)
         if row[0] == "قارئة" and row[1] == "waiting":
             await notify_current(context, list_id, thread_id)
+        return
+    if action == "not_read":
+        current = get_current_reader(list_id)
+        if not current:
+            await query.answer("لا توجد قارئة عليها الدور الآن.", show_alert=True)
+            return
+        if current[0] != user.id:
+            await query.answer("🌷 ليس دورك الآن.", show_alert=True)
+            return
+        with connect() as con:
+            con.execute("UPDATE queue_members SET status = 'not_read' WHERE list_id = ? AND user_id = ?", (list_id, user.id))
+        await query.answer("تم تسجيل أنك لم تقرأي 📖")
+        await query.message.reply_text("📖 تم تسجيل أن القارئة لم تقرأ، انتقل الدور إلى التالية.", message_thread_id=thread_id if thread_id else None)
+        await refresh_panel(query.message, list_id)
+        await notify_current(context, list_id, thread_id)
         return
     if action == "done":
         current = get_current_reader(list_id)
@@ -245,7 +263,7 @@ async def handle_buttons(update, context):
         with connect() as con:
             con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
         await query.answer("تم الانتقال للطالبة التالية.")
-        await query.message.reply_text("⏭️ تم تجاوز الدور والانتقال إلى الطالبة التالية.", message_thread_id=thread_id if thread_id else None)
+        await query.message.reply_text("⏭ تم تجاوز الدور والانتقال إلى الطالبة التالية.", message_thread_id=thread_id if thread_id else None)
         await refresh_panel(query.message, list_id)
         await notify_current(context, list_id, thread_id)
         return
@@ -272,7 +290,6 @@ async def handle_buttons(update, context):
         NL = chr(10)
         await query.message.reply_text("🌸 تم إنشاء قائمة جديدة بنجاح! - القائمة السابقة محفوظة ولن تُحذف - يمكن للطالبات الجدد التسجيل الآن." + NL + NL + build_panel(new_id), reply_markup=keyboard(new_id), parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
         return
-
 def main():
     if not TOKEN:
         raise RuntimeError("ضعي رمز البوت الحقيقي في TOKEN أولًا.")
