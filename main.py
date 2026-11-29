@@ -225,11 +225,8 @@ async def handle_buttons(update, context):
         if not current:
             await query.answer("لا توجد قارئة عليها الدور الآن.", show_alert=True)
             return
-        if current[0] != user.id:
-            await query.answer("🌷 ليس دورك الآن.", show_alert=True)
-            return
         with connect() as con:
-            con.execute("UPDATE queue_members SET status = 'not_read' WHERE list_id = ? AND user_id = ?", (list_id, user.id))
+            con.execute("UPDATE queue_members SET status = 'not_read' WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
         await query.answer("تم تسجيل أنك لم تقرأي 📖")
         await query.message.reply_text("📖 تم تسجيل أن القارئة لم تقرأ، انتقل الدور إلى التالية.", message_thread_id=thread_id if thread_id else None)
         await refresh_panel(query.message, list_id)
