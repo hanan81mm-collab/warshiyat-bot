@@ -6,7 +6,7 @@ from flask import Flask
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 TOKEN = "9130779328:AAFGfsAthcDRcAutSr92VgpWGvS9AKLlQAY"
 DB = "bot.db"
@@ -62,12 +62,10 @@ async def is_group_admin(context, chat_id, user_id):
         return False
 
 def keyboard(list_id):
-    # بدون زر القائمة الجديدة - الطالبات يتحكمو في أزرارهم
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🌷 سجّلي اسمي", callback_data=f"register_reader:{list_id}"), InlineKeyboardButton("🎧 مستمعة", callback_data=f"register_listener:{list_id}")],
         [InlineKeyboardButton("🌸 قرأت", callback_data=f"done:{list_id}"), InlineKeyboardButton("🗑 احذف اسمي", callback_data=f"delete_me:{list_id}")],
         [InlineKeyboardButton("📖 لم تقرأ", callback_data=f"not_read:{list_id}")],
-        # الطالبة قرأت في بلاصة التالية - للمشرفات
         [InlineKeyboardButton("🌸 الطالبة قرأت", callback_data=f"student_read:{list_id}")],
         [InlineKeyboardButton("⏳ تأخير الدور للطالبة الحالية", callback_data=f"delay_current:{list_id}")],
         [InlineKeyboardButton("🔒 إغلاق القائمة", callback_data=f"close_list:{list_id}"), InlineKeyboardButton("🔓 فتح القائمة", callback_data=f"open_list:{list_id}")],
@@ -135,7 +133,6 @@ async def myid(update, context):
     await update.message.reply_text(f"رقم حسابك: {update.effective_user.id}")
 
 async def post(update, context):
-    # /post يفتح القائمة الجديدة ديراكت
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
     if update.effective_chat.type != "channel":
@@ -161,6 +158,13 @@ async def previous_list(update, context):
             return
         list_id, title = row
     await update.message.reply_text(build_panel(list_id), reply_markup=keyboard(list_id), parse_mode=ParseMode.HTML)
+
+async def arabic_commands(update, context):
+    text = update.message.text.strip()
+    if text == "/القائمة_الحالية":
+        await current_list(update, context)
+    elif text == "/القائمة_السابقة":
+        await previous_list(update, context)
 
 async def archives(update, context):
     chat_id = update.effective_chat.id
@@ -248,11 +252,9 @@ async def handle_buttons(update, context):
         with connect() as con:
             con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, user.id))
         await query.answer("تقبل الله منكِ 🌸")
-        # الرسالة الوحيدة اللي تبقى: بارك الله فيك
         await query.message.reply_text(f"بارك الله فيك و طيب الله انفاسك يا {escape(user.full_name)} 🌸", parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
         await refresh_panel(query.message, list_id)
         return
-    # للمشرفات: الطالبة قرأت في بلاصة التالية
     if action == "student_read":
         if not await is_group_admin(context, chat_id, user.id):
             await query.answer("🌷 هذا الزر خاص بمشرفات المجموعة.", show_alert=True)
@@ -264,7 +266,6 @@ async def handle_buttons(update, context):
         with connect() as con:
             con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
         await query.answer("تم التسجيل 🌸")
-        # بدون "تم تجاوز الدور" - برك رسالة البركة
         await query.message.reply_text(f"بارك الله فيك و طيب الله انفاسك يا {escape(current[1])} 🌸", parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
         await refresh_panel(query.message, list_id)
         return
@@ -276,7 +277,6 @@ async def handle_buttons(update, context):
         if not current:
             await query.answer("لا توجد قارئة حالية.", show_alert=True)
             return
-        # نحط الطالبة الحالية في آخر القائمة: نحذفها ونعاود نضيفها (باش تروح للآخر)
         with connect() as con:
             row = con.execute("SELECT name, role FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, current[0])).fetchone()
             if row:
@@ -304,7 +304,7 @@ async def handle_buttons(update, context):
         return
 
 def main():
-    if not TOKEN:
+    if not TOKEN or TOKEN == "حطي التوكن هنا":
         raise RuntimeError("ضعي رمز البوت الحقيقي في TOKEN أولًا.")
     init_db()
     app = Application.builder().token(TOKEN).build()
@@ -312,9 +312,8 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("post", post))
-    app.add_handler(CommandHandler("القائمة_الحالية", current_list))
-    app.add_handler(CommandHandler("القائمة_السابقة", previous_list))
     app.add_handler(CommandHandler("archives", archives))
+    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^/القائمة_(الحالية|السابقة)$"), arabic_commands))
     app.add_handler(CallbackQueryHandler(handle_buttons))
     print("🌿 بوت ورشيات طريق التوبة يعمل الآن...")
     app.run_polling()
