@@ -12,6 +12,13 @@ TOKEN = "9130779328:AAFGfsAthcDRcAutSr92VgpWGvS9AKLlQAY"
 DB = "bot.db"
 ACADEMY = "أكاديمية ورشيات طريق التوبة"
 
+# حطي هنا آيديات المعلمات اللي ماشي أدمينات، باش يقدرو يستعملو أزرار المشرفات
+# كل معلمة تكتب /myid وتبعتلك الرقم، تحطيه هنا
+TEACHERS = set([
+    # مثال: 123456789,
+    # 987654321,
+])
+
 def connect():
     return sqlite3.connect(DB)
 
@@ -54,12 +61,20 @@ def get_current_reader(list_id):
     with connect() as con:
         return con.execute("SELECT user_id, name FROM queue_members WHERE list_id = ? AND role = 'قارئة' AND status = 'waiting' ORDER BY id ASC LIMIT 1", (list_id,)).fetchone()
 
-async def is_group_admin(context, chat_id, user_id):
+async def is_privileged(context, chat_id, user_id):
+    # 1. المعلمات المسجلات في TEACHERS
+    if user_id in TEACHERS:
+        return True
+    # 2. الأدمينات كامل + المشرف العام + صاحب القناة / المجموعة + مالك القناة / المجموعة
+    # تلغرام يرجعهم كامل status = administrator أو creator
     try:
         member = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
         return member.status in ("administrator", "creator")
     except TelegramError:
         return False
+
+async def is_group_admin(context, chat_id, user_id):
+    return await is_privileged(context, chat_id, user_id)
 
 def keyboard(list_id):
     return InlineKeyboardMarkup([
@@ -104,8 +119,12 @@ def build_panel(list_id):
             elif current and user_id == current[0]:
                 state = "🌹 دورها الآن"
             else:
-                state = "⏳ بانتظار دورها"
-            lines.append(f'{number}. 🌷 <a href="tg://user?id={user_id}">{escape(name)}</a> — {state}')
+                # نحينا "بانتظار دورها" - نخلي الاسم برك
+                state = ""
+            if state:
+                lines.append(f'{number}. 🌷 <a href="tg://user?id={user_id}">{escape(name)}</a> — {state}')
+            else:
+                lines.append(f'{number}. 🌷 <a href="tg://user?id={user_id}">{escape(name)}</a>')
     else:
         lines.append("لا توجد قارئات مسجلات بعد.")
     lines.extend(["", "🎧 <b>المستمعات:</b>"])
@@ -114,7 +133,7 @@ def build_panel(list_id):
             lines.append(f'{number}. 🎧 <a href="tg://user?id={user_id}">{escape(name)}</a>')
     else:
         lines.append("لا توجد مستمعات مسجلات بعد.")
-    lines.extend(["", "━━━━━━━━━━━━━━━━━━", f"📖 عدد القارئات: <b>{len(readers)}</b>", f"🎧 عدد المستمعات: <b>{len(listeners)}</b>", "", "🤍 اللهم اجعل القرآن ربيع قلوبنا ونور صدورنا", "وارزقنا تلاوته آناء الليل وأطراف النهار", "🌿 اللهم علّمنا منه ما جهلنا وذكّرنا منه ما نُسّينا"])
+    lines.extend(["", "━━━━━━━━━━━━━━━━━━", f"📖 عدد القارئات: <b>{len(readers)}</b>", f"🎧 عدد المستمعات: <b>{len(listeners)}</b>", "", "🤍 اللهم اجعل القرآن ربيع قلوبنا ونور صدورنا", "وارزقنا تلاوته آناء الليل وأطراف النهار", "🌿 اللهم علّمنا منه ما جهلنا وذكّرنا منه ما نُسّينا", "", "━━━━━━━━━━━━━━━━━━", "📌 <b>كيفاش تجيبي القوائم؟</b>", "القائمة الحالية: <code>/list_now</code>", "القائمة السابقة: <code>/list_first</code>", "أو بالعربية: <code>/القائمة_الحالية</code> و <code>/القائمة_السابقة</code>"])
     return NL.join(lines)
 
 async def refresh_panel(message, list_id):
@@ -127,7 +146,7 @@ async def start(update, context):
     await update.message.reply_text("🌿 أهلاً وسهلاً بكِ في " + ACADEMY + " - 📖 نسعد بمشاركتكِ في مجالس القرآن الكريم - استخدمي /help لمعرفة الأوامر.")
 
 async def help_command(update, context):
-    await update.message.reply_text("🌿 دليل أوامر بوت ورشيات - /post نشر القائمة الجديدة - /القائمة_الحالية القائمة الحالية - /القائمة_السابقة القائمة السابقة - /myid معرفة رقم حسابك - /archives القوائم السابقة - /help المساعدة")
+    await update.message.reply_text("🌿 دليل أوامر بوت ورشيات - /post نشر القائمة الجديدة - /list_now القائمة الحالية - /list_first القائمة السابقة - /القائمة_الحالية القائمة الحالية - /القائمة_السابقة القائمة السابقة - /myid معرفة رقم حسابك - /archives القوائم السابقة - /help المساعدة")
 
 async def myid(update, context):
     await update.message.reply_text(f"رقم حسابك: {update.effective_user.id}")
@@ -136,8 +155,8 @@ async def post(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
     if update.effective_chat.type != "channel":
-        if not await is_group_admin(context, chat_id, update.effective_user.id):
-            await update.message.reply_text("🌷 عذرًا، نشر القائمة خاص بمشرفات المجموعة.")
+        if not await is_privileged(context, chat_id, update.effective_user.id):
+            await update.message.reply_text("🌷 عذرًا، نشر القائمة خاص بالمشرفات والمعلمات.")
             return
     new_id, new_title = create_new_list(chat_id, thread_id)
     await update.message.reply_text(build_panel(new_id), reply_markup=keyboard(new_id), parse_mode=ParseMode.HTML)
@@ -169,8 +188,8 @@ async def arabic_commands(update, context):
 async def archives(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
-    if not await is_group_admin(context, chat_id, update.effective_user.id):
-        await update.message.reply_text("هذا الأمر خاص بمشرفات المجموعة.")
+    if not await is_privileged(context, chat_id, update.effective_user.id):
+        await update.message.reply_text("هذا الأمر خاص بالمشرفات والمعلمات.")
         return
     with connect() as con:
         rows = con.execute("SELECT id, title, created_at FROM reading_lists WHERE chat_id = ? AND thread_id = ? AND is_active = 0 ORDER BY id DESC", (chat_id, thread_id)).fetchall()
@@ -256,8 +275,8 @@ async def handle_buttons(update, context):
         await refresh_panel(query.message, list_id)
         return
     if action == "student_read":
-        if not await is_group_admin(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بمشرفات المجموعة.", show_alert=True)
+        if not await is_privileged(context, chat_id, user.id):
+            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
             return
         current = get_current_reader(list_id)
         if not current:
@@ -270,8 +289,8 @@ async def handle_buttons(update, context):
         await refresh_panel(query.message, list_id)
         return
     if action == "delay_current":
-        if not await is_group_admin(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بمشرفات المجموعة.", show_alert=True)
+        if not await is_privileged(context, chat_id, user.id):
+            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
             return
         current = get_current_reader(list_id)
         if not current:
@@ -287,8 +306,8 @@ async def handle_buttons(update, context):
         return
     admin_actions = ("close_list", "open_list")
     if action in admin_actions:
-        if not await is_group_admin(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بمشرفات المجموعة.", show_alert=True)
+        if not await is_privileged(context, chat_id, user.id):
+            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
             return
     if action == "close_list":
         with connect() as con:
@@ -312,6 +331,8 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("post", post))
+    app.add_handler(CommandHandler("list_now", current_list))
+    app.add_handler(CommandHandler("list_first", previous_list))
     app.add_handler(CommandHandler("archives", archives))
     app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^/القائمة_(الحالية|السابقة)$"), arabic_commands))
     app.add_handler(CallbackQueryHandler(handle_buttons))
