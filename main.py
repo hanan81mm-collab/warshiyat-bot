@@ -12,11 +12,9 @@ TOKEN = "9130779328:AAFGfsAthcDRcAutSr92VgpWGvS9AKLlQAY"
 DB = "bot.db"
 ACADEMY = "أكاديمية ورشيات طريق التوبة"
 
-# حطي هنا آيديات المعلمات اللي ماشي أدمينات، باش يقدرو يستعملو أزرار المشرفات
-# كل معلمة تكتب /myid وتبعتلك الرقم، تحطيه هنا
 TEACHERS = set([
+    # حطي آيديات المعلمات هنا - كل معلمة تكتب /myid
     # مثال: 123456789,
-    # 987654321,
 ])
 
 def connect():
@@ -61,12 +59,19 @@ def get_current_reader(list_id):
     with connect() as con:
         return con.execute("SELECT user_id, name FROM queue_members WHERE list_id = ? AND role = 'قارئة' AND status = 'waiting' ORDER BY id ASC LIMIT 1", (list_id,)).fetchone()
 
+def is_anonymous_admin(update):
+    # حل الوضع المتخفي: المشرفة تبعث كقناة / كمجموعة
+    msg = update.message
+    if msg and msg.sender_chat:
+        if msg.sender_chat.id == update.effective_chat.id:
+            return True
+        if msg.sender_chat.type == "channel":
+            return True
+    return False
+
 async def is_privileged(context, chat_id, user_id):
-    # 1. المعلمات المسجلات في TEACHERS
     if user_id in TEACHERS:
         return True
-    # 2. الأدمينات كامل + المشرف العام + صاحب القناة / المجموعة + مالك القناة / المجموعة
-    # تلغرام يرجعهم كامل status = administrator أو creator
     try:
         member = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
         return member.status in ("administrator", "creator")
@@ -119,7 +124,6 @@ def build_panel(list_id):
             elif current and user_id == current[0]:
                 state = "🌹 دورها الآن"
             else:
-                # نحينا "بانتظار دورها" - نخلي الاسم برك
                 state = ""
             if state:
                 lines.append(f'{number}. 🌷 <a href="tg://user?id={user_id}">{escape(name)}</a> — {state}')
@@ -155,7 +159,9 @@ async def post(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
     if update.effective_chat.type != "channel":
-        if not await is_privileged(context, chat_id, update.effective_user.id):
+        if is_anonymous_admin(update):
+            pass
+        elif not await is_privileged(context, chat_id, update.effective_user.id):
             await update.message.reply_text("🌷 عذرًا، نشر القائمة خاص بالمشرفات والمعلمات.")
             return
     new_id, new_title = create_new_list(chat_id, thread_id)
@@ -188,9 +194,10 @@ async def arabic_commands(update, context):
 async def archives(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
-    if not await is_privileged(context, chat_id, update.effective_user.id):
-        await update.message.reply_text("هذا الأمر خاص بالمشرفات والمعلمات.")
-        return
+    if not is_anonymous_admin(update):
+        if not await is_privileged(context, chat_id, update.effective_user.id):
+            await update.message.reply_text("هذا الأمر خاص بالمشرفات والمعلمات.")
+            return
     with connect() as con:
         rows = con.execute("SELECT id, title, created_at FROM reading_lists WHERE chat_id = ? AND thread_id = ? AND is_active = 0 ORDER BY id DESC", (chat_id, thread_id)).fetchall()
         if not rows:
