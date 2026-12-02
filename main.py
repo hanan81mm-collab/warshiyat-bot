@@ -12,10 +12,9 @@ TOKEN = "9144412949:AAEGjyg0Fvu9F6EyHJ8KEe9wm-SxMZUp1Gc"
 DB = "bot.db"
 ACADEMY = "أكاديمية ورشيات طريق التوبة"
 
-TEACHERS = set([
-    # حطي آيديات المعلمات هنا - كل معلمة تكتب /myid
-    # مثال: 123456789,
-])
+# مسموح يتحكم: معلمات + مشرفات + مساعد عام + مسؤول عام + مدير قناة + مالك قناة + مالك مجموعة + متخفي
+# كلهم أدمينات في تيليجرام، البوت يعرفهم وحده
+# ممنوع: أعضاء عاديين + طالبات (عندهم غير 4 أزرار)
 
 def connect():
     return sqlite3.connect(DB)
@@ -60,7 +59,6 @@ def get_current_reader(list_id):
         return con.execute("SELECT user_id, name FROM queue_members WHERE list_id = ? AND role = 'قارئة' AND status = 'waiting' ORDER BY id ASC LIMIT 1", (list_id,)).fetchone()
 
 def is_anonymous_admin(update):
-    # حل الوضع المتخفي: المشرفة تبعث كقناة / كمجموعة
     msg = update.message
     if msg and msg.sender_chat:
         if msg.sender_chat.id == update.effective_chat.id:
@@ -70,8 +68,7 @@ def is_anonymous_admin(update):
     return False
 
 async def is_privileged(context, chat_id, user_id):
-    if user_id in TEACHERS:
-        return True
+    # أي أدمين أو مالك = معلمة / مشرفة / مساعد عام / مسؤول عام / مدير / مالك
     try:
         member = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
         return member.status in ("administrator", "creator")
@@ -258,6 +255,9 @@ async def handle_buttons(update, context):
         await refresh_panel(query.message, list_id)
         return
     if action == "not_read":
+        if not await is_privileged(context, chat_id, user.id):
+            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
+            return
         current = get_current_reader(list_id)
         if not current:
             await query.answer("لا توجد قارئة عليها الدور الآن.", show_alert=True)
