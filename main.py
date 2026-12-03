@@ -68,7 +68,6 @@ def is_anonymous_admin(update):
     return False
 
 async def is_privileged(context, chat_id, user_id):
-    # أي أدمين أو مالك = معلمة / مشرفة / مساعد عام / مسؤول عام / مدير / مالك
     try:
         member = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
         return member.status in ("administrator", "creator")
@@ -134,7 +133,7 @@ def build_panel(list_id):
             lines.append(f'{number}. 🎧 <a href="tg://user?id={user_id}">{escape(name)}</a>')
     else:
         lines.append("لا توجد مستمعات مسجلات بعد.")
-    lines.extend(["", "━━━━━━━━━━━━━━━━━━", f"📖 عدد القارئات: <b>{len(readers)}</b>", f"🎧 عدد المستمعات: <b>{len(listeners)}</b>", "", "🤍 اللهم اجعل القرآن ربيع قلوبنا ونور صدورنا", "وارزقنا تلاوته آناء الليل وأطراف النهار", "🌿 اللهم علّمنا منه ما جهلنا وذكّرنا منه ما نُسّينا", "", "━━━━━━━━━━━━━━━━━━", "📌 <b>كيفاش تجيبي القوائم؟</b>", "القائمة الحالية: <code>/list_now</code>", "القائمة السابقة: <code>/list_first</code>", "أو بالعربية: <code>/القائمة_الحالية</code> و <code>/القائمة_السابقة</code>"])
+    lines.extend(["", "━━━━━━━━━━━━━━━━━━", f"📖 عدد القارئات: <b>{len(readers)}</b>", f"🎧 عدد المستمعات: <b>{len(listeners)}</b>", "", "🤍 اللهم اجعل القرآن ربيع قلوبنا ونور صدورنا", "وارزقنا تلاوته آناء الليل وأطراف النهار", "🌿 اللهم علّمنا منه ما جهلنا وذكّرنا منه ما نُسّينا"])
     return NL.join(lines)
 
 async def refresh_panel(message, list_id):
@@ -167,12 +166,24 @@ async def post(update, context):
 async def current_list(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
+    if update.effective_chat.type != "channel":
+        if is_anonymous_admin(update):
+            pass
+        elif not await is_privileged(context, chat_id, update.effective_user.id):
+            await update.message.reply_text("🌷 عذرًا، هذا الأمر خاص بالمشرفات والمعلمات.")
+            return
     list_id, title, is_open, active = get_active_list(chat_id, thread_id)
     await update.message.reply_text(build_panel(list_id), reply_markup=keyboard(list_id), parse_mode=ParseMode.HTML)
 
 async def previous_list(update, context):
     chat_id = update.effective_chat.id
     thread_id = update.message.message_thread_id or 0
+    if update.effective_chat.type != "channel":
+        if is_anonymous_admin(update):
+            pass
+        elif not await is_privileged(context, chat_id, update.effective_user.id):
+            await update.message.reply_text("🌷 عذرًا، هذا الأمر خاص بالمشرفات والمعلمات.")
+            return
     with connect() as con:
         row = con.execute("SELECT id, title FROM reading_lists WHERE chat_id = ? AND thread_id = ? AND is_active = 0 ORDER BY id DESC LIMIT 1", (chat_id, thread_id)).fetchone()
         if not row:
