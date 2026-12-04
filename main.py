@@ -9,7 +9,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandle
 TOKEN = "9275444696:AAE4uXvcQNfhj5IhO18Qc3PAqwlsM-_PeVM"
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 DATA_FILE = "books.json"
-# حطي هنا رابط Netlify الجديد تاعك (بعد ما تحطي index.html)
+# حطي هنا رابط Netlify تاعك
 WEBAPP_URL = "https://starlit-puppy-52959e.netlify.app"
 
 MATERIALS = [
