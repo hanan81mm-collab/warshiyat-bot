@@ -1,370 +1,281 @@
-import os
-import sqlite3
+import json, os
 import threading
-from html import escape
-from flask import Flask
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ParseMode
-from telegram.error import TelegramError
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+import traceback
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 
-TOKEN = "9144412949:AAEGjyg0Fvu9F6EyHJ8KEe9wm-SxMZUp1Gc"
-DB = "bot.db"
-ACADEMY = "أكاديمية ورشيات طريق التوبة"
+TOKEN = "9275444696:AAE4uXvcQNfhj5IhO18Qc3PAqwlsM-_PeVM"
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+DATA_FILE = "books.json"
+# حطي هنا رابط Netlify الجديد تاعك (بعد ما تحطي index.html)
+WEBAPP_URL = "https://starlit-puppy-52959e.netlify.app"
 
-# مسموح يتحكم: معلمات + مشرفات + مساعد عام + مسؤول عام + مدير قناة + مالك قناة + مالك مجموعة + متخفي
-# كلهم أدمينات في تيليجرام، البوت يعرفهم وحده
-# ممنوع: أعضاء عاديين + طالبات (عندهم غير 4 أزرار)
+MATERIALS = [
+    "أحكام التجويد",
+    "أصول ورش",
+    "أحكام و أصول حفص",
+    "العقيدة",
+    "الفقه",
+    "متون طالب العلم",
+    "السيرة",
+    "التفسير",
+    "الحديث",
+    "اللغة العربية",
+    "الأدعية والأذكار",
+    "أقوال العلماء",
+    "كتب دينية",
+    "غيرها"
+]
 
-def connect():
-    return sqlite3.connect(DB)
+HELP_TEXT = """🌸 كيف تستعمليني أختي الغالية 🌸
 
-def init_db():
-    with connect() as con:
-        con.execute("CREATE TABLE IF NOT EXISTS reading_lists (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, is_open INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        con.execute("CREATE TABLE IF NOT EXISTS queue_members (id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', UNIQUE(list_id, user_id))")
+🎨 تفتحيه من البوت بـ 🎨 افتحي المكتبة الملونة
 
-def get_active_list(chat_id, thread_id=0):
-    if thread_id is None:
-        thread_id = 0
-    with connect() as con:
-        row = con.execute("SELECT id, title, is_open, is_active FROM reading_lists WHERE chat_id = ? AND thread_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1", (chat_id, thread_id)).fetchone()
-        if row:
-            return row
-        number = con.execute("SELECT COUNT(*) FROM reading_lists WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)).fetchone()[0] + 1
-        title = f"قائمة ورشيات رقم {number}"
-        con.execute("INSERT INTO reading_lists (chat_id, thread_id, title, is_open, is_active) VALUES (?, ?, ?, 1, 1)", (chat_id, thread_id, title))
-        list_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-        return list_id, title, 1, 1
+🌸 الملونة:
+- كل مجموعة / قناة تشوف الملونة تاعها
+- كتبي (للجميع) + كتب الرمادية تاع مجموعتها لي تندمج تلقائيا
+- برك الملونة لي نحط فيها انا هم يشوفوها
 
-def create_new_list(chat_id, thread_id=0):
-    with connect() as con:
-        con.execute("UPDATE reading_lists SET is_active = 0 WHERE chat_id = ? AND thread_id = ? AND is_active = 1", (chat_id, thread_id))
-        number = con.execute("SELECT COUNT(*) FROM reading_lists WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)).fetchone()[0] + 1
-        new_title = f"قائمة ورشيات رقم {number}"
-        con.execute("INSERT INTO reading_lists (chat_id, thread_id, title, is_open, is_active) VALUES (?, ?, ?, 1, 1)", (chat_id, thread_id, new_title))
-        new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-        return new_id, new_title
+⬛ الرمادية:
+- غير في تيليغرام بالأزرار
+- كل مجموعة تتحكم فيها وحدها
+- كتبها يبانو تلقائيا في الملونة تاعها برك
+- كتب المجموعة ما يشوفوهمش بعضهم بعض
 
-def get_list(list_id):
-    with connect() as con:
-        return con.execute("SELECT id, chat_id, title, is_open, is_active FROM reading_lists WHERE id = ?", (list_id,)).fetchone()
+📚 للطالبات:
+- اكتبي /maktaba
+- اختاري المادة
+- اضغطي على اسم الكتاب باش يخرجلك
 
-def get_members(list_id):
-    with connect() as con:
-        return con.execute("SELECT user_id, name, role, status FROM queue_members WHERE list_id = ? ORDER BY id ASC", (list_id,)).fetchall()
+➕ للمشرفات:
+- اكتبي /maktaba
+- اختاري المكتبة العادية
+- اختاري المادة
+- اضغطي ➕ إضافة كتاب (PDF) ولا 🖼 إضافة بطاقة
+- ابعتي الـ PDF وفي التعليق اكتبي عنوان الكتاب فقط
 
-def get_current_reader(list_id):
-    with connect() as con:
-        return con.execute("SELECT user_id, name FROM queue_members WHERE list_id = ? AND role = 'قارئة' AND status = 'waiting' ORDER BY id ASC LIMIT 1", (list_id,)).fetchone()
+⚠ ملاحظات:
+- كل مجموعة / قناة عندها مكتبتها وحدها
+- الكتب اللي تنحط في الرمادية، تبان تلقائيا في الملونة تاع نفس المجموعة
+- الإضافة غير للمشرفات، الطالبات يشوفو برك
+- الملونة للعرض، والإضافة الأصلية في الرمادية
+"""
 
-def is_anonymous_admin(update):
-    msg = update.message
-    if msg and msg.sender_chat:
-        if msg.sender_chat.id == update.effective_chat.id:
-            return True
-        if msg.sender_chat.type == "channel":
-            return True
-    return False
+app_flask = Flask(__name__)
+CORS(app_flask)
 
-async def is_privileged(context, chat_id, user_id):
+@app_flask.route("/")
+def home():
+    return "Library bot is running!"
+
+@app_flask.route("/api/books")
+def api_books():
+    chat_id = request.args.get("chat_id", "global")
     try:
-        member = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
-        return member.status in ("administrator", "creator")
-    except TelegramError:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            all_data = json.load(f)
+        global_books = all_data.get("global", {m: {} for m in MATERIALS})
+        group_books = all_data.get(str(chat_id), {m: {} for m in MATERIALS})
+        merged = {}
+        for m in MATERIALS:
+            merged[m] = {}
+            for title, fid in global_books.get(m, {}).items():
+                merged[m][title] = fid
+            for title, fid in group_books.get(m, {}).items():
+                merged[m][title] = fid
+        return jsonify(merged)
+    except:
+        return jsonify({m: {} for m in MATERIALS})
+
+def run_flask():
+    port = int(os.environ.get("PORT", 10000))
+    app_flask.run(host="0.0.0.0", port=port)
+
+def load_all():
+    try:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except:
+        return {}
+
+def save_all(data):
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+all_books = load_all()
+
+def get_books(chat_id):
+    key = str(chat_id)
+    if key not in all_books:
+        all_books[key] = {m: {} for m in MATERIALS}
+    for m in MATERIALS:
+        if m not in all_books[key]:
+            all_books[key][m] = {}
+    return all_books[key]
+
+async def is_admin(context, chat_id, user_id, chat_type):
+    if chat_type == "private":
+        return user_id == ADMIN_ID
+    try:
+        mem = await context.bot.get_chat_member(chat_id, user_id)
+        return mem.status in ("administrator", "creator")
+    except:
         return False
 
-async def is_group_admin(context, chat_id, user_id):
-    return await is_privileged(context, chat_id, user_id)
-
-def keyboard(list_id):
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🌷 سجّلي اسمي", callback_data=f"register_reader:{list_id}"), InlineKeyboardButton("🎧 مستمعة", callback_data=f"register_listener:{list_id}")],
-        [InlineKeyboardButton("🌸 قرأت", callback_data=f"done:{list_id}"), InlineKeyboardButton("🗑 احذف اسمي", callback_data=f"delete_me:{list_id}")],
-        [InlineKeyboardButton("📖 لم تقرأ", callback_data=f"not_read:{list_id}")],
-        [InlineKeyboardButton("🌸 الطالبة قرأت", callback_data=f"student_read:{list_id}")],
-        [InlineKeyboardButton("⏳ تأخير الدور للطالبة الحالية", callback_data=f"delay_current:{list_id}")],
-        [InlineKeyboardButton("🔒 إغلاق القائمة", callback_data=f"close_list:{list_id}"), InlineKeyboardButton("🔓 فتح القائمة", callback_data=f"open_list:{list_id}")],
-    ])
-
-def build_panel(list_id):
-    info = get_list(list_id)
-    if not info:
-        return "القائمة غير موجودة."
-    _, chat_id, title, is_open, is_active = info
-    members = get_members(list_id)
-    current = get_current_reader(list_id)
-    readers = [m for m in members if m[2] == "قارئة"]
-    listeners = [m for m in members if m[2] == "مستمعة"]
-    NL = chr(10)
-    lines = ["<b>بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</b>", "", f"<b>{ACADEMY}</b>", "📖 <b>مجلس تلاوة القرآن الكريم</b>", "━━━━━━━━━━━━━━━━━━", f"🌸 <b>{escape(title)}</b>", ""]
-    if not is_active:
-        lines.append("📦 <b>قائمة محفوظة سابقة</b>")
-    elif is_open:
-        lines.append("🟢 <b>القائمة مفتوحة للتسجيل</b>")
-    else:
-        lines.append("🔒 <b>القائمة مغلقة للتسجيل</b>")
-    lines.extend(["", "🌹 <b>الدور الحالي:</b>"])
-    if current:
-        current_id, current_name = current
-        lines.append(f'🌷 <a href="tg://user?id={current_id}">{escape(current_name)}</a> — ننتظر تلاوتكِ')
-    else:
-        lines.append("🌱 لا توجد قارئة تنتظر دورها حاليًا.")
-    lines.extend(["", "🌷 <b>ترتيب القارئات:</b>"])
-    if readers:
-        for number, (user_id, name, role, status) in enumerate(readers, 1):
-            if status == "done":
-                state = "✅ قرأت"
-            elif status == "not_read":
-                state = "لم تقرأ 📖"
-            elif current and user_id == current[0]:
-                state = "🌹 دورها الآن"
-            else:
-                state = ""
-            if state:
-                lines.append(f'{number}. 🌷 <a href="tg://user?id={user_id}">{escape(name)}</a> — {state}')
-            else:
-                lines.append(f'{number}. 🌷 <a href="tg://user?id={user_id}">{escape(name)}</a>')
-    else:
-        lines.append("لا توجد قارئات مسجلات بعد.")
-    lines.extend(["", "🎧 <b>المستمعات:</b>"])
-    if listeners:
-        for number, (user_id, name, role, status) in enumerate(listeners, 1):
-            lines.append(f'{number}. 🎧 <a href="tg://user?id={user_id}">{escape(name)}</a>')
-    else:
-        lines.append("لا توجد مستمعات مسجلات بعد.")
-    lines.extend(["", "━━━━━━━━━━━━━━━━━━", f"📖 عدد القارئات: <b>{len(readers)}</b>", f"🎧 عدد المستمعات: <b>{len(listeners)}</b>", "", "🤍 اللهم اجعل القرآن ربيع قلوبنا ونور صدورنا", "وارزقنا تلاوته آناء الليل وأطراف النهار", "🌿 اللهم علّمنا منه ما جهلنا وذكّرنا منه ما نُسّينا"])
-    return NL.join(lines)
-
-async def refresh_panel(message, list_id):
-    try:
-        await message.edit_text(build_panel(list_id), reply_markup=keyboard(list_id), parse_mode=ParseMode.HTML)
-    except TelegramError:
-        pass
-
-async def start(update, context):
-    await update.message.reply_text("🌿 أهلاً وسهلاً بكِ في " + ACADEMY + " - 📖 نسعد بمشاركتكِ في مجالس القرآن الكريم - استخدمي /help لمعرفة الأوامر.")
-
-async def help_command(update, context):
-    await update.message.reply_text("🌿 دليل أوامر بوت ورشيات - /post نشر القائمة الجديدة - /list_now القائمة الحالية - /list_first القائمة السابقة - /القائمة_الحالية القائمة الحالية - /القائمة_السابقة القائمة السابقة - /myid معرفة رقم حسابك - /archives القوائم السابقة - /help المساعدة")
-
-async def myid(update, context):
-    await update.message.reply_text(f"رقم حسابك: {update.effective_user.id}")
-
-async def post(update, context):
+async def maktaba(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
-    thread_id = update.message.message_thread_id or 0
-    if update.effective_chat.type != "channel":
-        if is_anonymous_admin(update):
-            pass
-        elif not await is_privileged(context, chat_id, update.effective_user.id):
-            await update.message.reply_text("🌷 عذرًا، نشر القائمة خاص بالمشرفات والمعلمات.")
-            return
-    new_id, new_title = create_new_list(chat_id, thread_id)
-    await update.message.reply_text(build_panel(new_id), reply_markup=keyboard(new_id), parse_mode=ParseMode.HTML)
+    keyboard = [
+        [InlineKeyboardButton("🎨 افتحي المكتبة الملونة", url=f"{WEBAPP_URL}?chat_id={chat_id}")],
+        [InlineKeyboardButton("📚 المكتبة العادية (أزرار)", callback_data="show_normal")],
+        [InlineKeyboardButton("🌸 كيف تستعمليني أختي الغالية", callback_data="help")],
+    ]
+    await update.message.reply_text("📚 المكتبة العلمية 🌸\n\nاختاري:", reply_markup=InlineKeyboardMarkup(keyboard))
 
-async def current_list(update, context):
-    chat_id = update.effective_chat.id
-    thread_id = update.message.message_thread_id or 0
-    if update.effective_chat.type != "channel":
-        if is_anonymous_admin(update):
-            pass
-        elif not await is_privileged(context, chat_id, update.effective_user.id):
-            await update.message.reply_text("🌷 عذرًا، هذا الأمر خاص بالمشرفات والمعلمات.")
-            return
-    list_id, title, is_open, active = get_active_list(chat_id, thread_id)
-    await update.message.reply_text(build_panel(list_id), reply_markup=keyboard(list_id), parse_mode=ParseMode.HTML)
-
-async def previous_list(update, context):
-    chat_id = update.effective_chat.id
-    thread_id = update.message.message_thread_id or 0
-    if update.effective_chat.type != "channel":
-        if is_anonymous_admin(update):
-            pass
-        elif not await is_privileged(context, chat_id, update.effective_user.id):
-            await update.message.reply_text("🌷 عذرًا، هذا الأمر خاص بالمشرفات والمعلمات.")
-            return
-    with connect() as con:
-        row = con.execute("SELECT id, title FROM reading_lists WHERE chat_id = ? AND thread_id = ? AND is_active = 0 ORDER BY id DESC LIMIT 1", (chat_id, thread_id)).fetchone()
-        if not row:
-            await update.message.reply_text("🌷 لا توجد قائمة سابقة.")
-            return
-        list_id, title = row
-    await update.message.reply_text(build_panel(list_id), reply_markup=keyboard(list_id), parse_mode=ParseMode.HTML)
-
-async def arabic_commands(update, context):
-    text = update.message.text.strip()
-    if text == "/القائمة_الحالية":
-        await current_list(update, context)
-    elif text == "/القائمة_السابقة":
-        await previous_list(update, context)
-
-async def archives(update, context):
-    chat_id = update.effective_chat.id
-    thread_id = update.message.message_thread_id or 0
-    if not is_anonymous_admin(update):
-        if not await is_privileged(context, chat_id, update.effective_user.id):
-            await update.message.reply_text("هذا الأمر خاص بالمشرفات والمعلمات.")
-            return
-    with connect() as con:
-        rows = con.execute("SELECT id, title, created_at FROM reading_lists WHERE chat_id = ? AND thread_id = ? AND is_active = 0 ORDER BY id DESC", (chat_id, thread_id)).fetchall()
-        if not rows:
-            await update.message.reply_text("🌷 لا توجد قوائم سابقة محفوظة حتى الآن.")
-            return
-        NL = chr(10)
-        lines = ["📚 <b>القوائم السابقة المحفوظة:</b>", ""]
-        for list_id, title, created_at in rows:
-            count = con.execute("SELECT COUNT(*) FROM queue_members WHERE list_id = ?", (list_id,)).fetchone()[0]
-            lines.append(f"🌸 <b>{escape(title)}</b> - عدد المسجلات: {count} - تاريخ الإنشاء: {created_at}")
-    await update.message.reply_text(NL.join(lines), parse_mode=ParseMode.HTML)
-
-async def handle_buttons(update, context):
+async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    user = query.from_user
-    chat_id = query.message.chat_id
-    thread_id = query.message.message_thread_id or 0
+    await query.answer()
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="back_main")]]
+    await query.edit_message_text(HELP_TEXT, reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def back_main(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    keyboard = [
+        [InlineKeyboardButton("🎨 افتحي المكتبة الملونة", url=f"{WEBAPP_URL}?chat_id={query.message.chat.id}")],
+        [InlineKeyboardButton("📚 المكتبة العادية (أزرار)", callback_data="show_normal")],
+        [InlineKeyboardButton("🌸 كيف تستعمليني أختي الغالية", callback_data="help")],
+    ]
+    await query.edit_message_text("📚 المكتبة العلمية 🌸\n\nاختاري:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def show_normal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    books = get_books(chat_id)
+    keyboard = []
+    for i, mat in enumerate(MATERIALS):
+        count = len(books.get(mat, {}))
+        keyboard.append([InlineKeyboardButton(f"📚 {mat} ({count})", callback_data=f"m:{i}")])
+    keyboard.append([InlineKeyboardButton("🌸 كيف تستعمليني", callback_data="help")])
+    await query.edit_message_text("📚 المكتبة العلمية 🌸\n\nاختاري المادة:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def show_mat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    books = get_books(chat_id)
+    i = int(query.data.split(":", 1)[1])
+    mat = MATERIALS[i]
+    keyboard = []
+    titles = list(books.get(mat, {}).keys())
+    for j, title in enumerate(titles):
+        keyboard.append([InlineKeyboardButton(f"📖 {title}", callback_data=f"b:{i}:{j}")])
+    keyboard.append([InlineKeyboardButton("➕ إضافة كتاب (PDF)", callback_data=f"ab:{i}")])
+    keyboard.append([InlineKeyboardButton("🖼 إضافة بطاقة / صورة", callback_data=f"ai:{i}")])
+    keyboard.append([InlineKeyboardButton("🔙 رجوع للمكتبة", callback_data="home")])
+    await query.edit_message_text(f"📚 {mat}\n\nاضغطي على اسم الكتاب باش يخرجلك:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def back_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    books = get_books(chat_id)
+    keyboard = []
+    for i, mat in enumerate(MATERIALS):
+        count = len(books.get(mat, {}))
+        keyboard.append([InlineKeyboardButton(f"📚 {mat} ({count})", callback_data=f"m:{i}")])
+    await query.edit_message_text("📚 المكتبة العلمية 🌸\n\nاختاري المادة:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def send_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    books = get_books(chat_id)
+    _, i, j = query.data.split(":")
+    i = int(i); j = int(j)
+    mat = MATERIALS[i]
+    titles = list(books.get(mat, {}).keys())
+    title = titles[j]
+    file_id = books[mat][title]
     try:
-        action, list_id_text = query.data.split(":")
-        list_id = int(list_id_text)
-    except (ValueError, AttributeError):
-        await query.answer("حدث خطأ، حاولي مرة أخرى.")
-        return
-    info = get_list(list_id)
-    if not info:
-        await query.answer("هذه القائمة غير موجودة.", show_alert=True)
-        return
-    _, list_chat_id, title, is_open, is_active = info
-    if list_chat_id != chat_id:
-        await query.answer("القائمة غير صحيحة.", show_alert=True)
-        return
-    if not is_active:
-        await query.answer("🌷 هذه قائمة سابقة محفوظة ولا يمكن تعديلها.", show_alert=True)
-        return
-    if action in ("register_reader", "register_listener"):
-        if not is_open:
-            await query.answer("🔒 القائمة مغلقة حاليًا.", show_alert=True)
-            return
-        role = "قارئة" if action == "register_reader" else "مستمعة"
-        with connect() as con:
-            existing = con.execute("SELECT role FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, user.id)).fetchone()
-            if existing:
-                await query.answer("أنتِ مسجلة بالفعل. احذفي اسمك أولًا.", show_alert=True)
-                return
-            con.execute("INSERT INTO queue_members (list_id, chat_id, user_id, name, role, status) VALUES (?, ?, ?, ?, ?, 'waiting')", (list_id, chat_id, user.id, user.full_name, role))
-        await query.answer("تم تسجيلك بنجاح 🌷")
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "delete_me":
-        with connect() as con:
-            row = con.execute("SELECT role, status FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, user.id)).fetchone()
-            if row:
-                con.execute("DELETE FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, user.id))
-        if not row:
-            await query.answer("اسمك غير موجود في القائمة.", show_alert=True)
-            return
-        await query.answer("تم حذف اسمك 🌷")
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "not_read":
-        if not await is_privileged(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
-            return
-        current = get_current_reader(list_id)
-        if not current:
-            await query.answer("لا توجد قارئة عليها الدور الآن.", show_alert=True)
-            return
-        with connect() as con:
-            con.execute("UPDATE queue_members SET status = 'not_read' WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
-        await query.answer("تم التسجيل 📖")
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "done":
-        current = get_current_reader(list_id)
-        if not current:
-            await query.answer("لا توجد قارئة عليها الدور الآن.", show_alert=True)
-            return
-        if current[0] != user.id:
-            await query.answer("🌷 ليس دورك الآن. انتظري دورك.", show_alert=True)
-            return
-        with connect() as con:
-            con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, user.id))
-        await query.answer("تقبل الله منكِ 🌸")
-        await query.message.reply_text(f"بارك الله فيك و طيب الله انفاسك يا {escape(user.full_name)} 🌸", parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "student_read":
-        if not await is_privileged(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
-            return
-        current = get_current_reader(list_id)
-        if not current:
-            await query.answer("لا توجد قارئة حالية.", show_alert=True)
-            return
-        with connect() as con:
-            con.execute("UPDATE queue_members SET status = 'done' WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
-        await query.answer("تم التسجيل 🌸")
-        await query.message.reply_text(f"بارك الله فيك و طيب الله انفاسك يا {escape(current[1])} 🌸", parse_mode=ParseMode.HTML, message_thread_id=thread_id if thread_id else None)
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "delay_current":
-        if not await is_privileged(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
-            return
-        current = get_current_reader(list_id)
-        if not current:
-            await query.answer("لا توجد قارئة حالية.", show_alert=True)
-            return
-        with connect() as con:
-            row = con.execute("SELECT name, role FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, current[0])).fetchone()
-            if row:
-                con.execute("DELETE FROM queue_members WHERE list_id = ? AND user_id = ?", (list_id, current[0]))
-                con.execute("INSERT INTO queue_members (list_id, chat_id, user_id, name, role, status) VALUES (?, ?, ?, ?, ?, 'waiting')", (list_id, chat_id, current[0], row[0], row[1]))
-        await query.answer("تم تأخير الدور ⏳")
-        await refresh_panel(query.message, list_id)
-        return
-    admin_actions = ("close_list", "open_list")
-    if action in admin_actions:
-        if not await is_privileged(context, chat_id, user.id):
-            await query.answer("🌷 هذا الزر خاص بالمشرفات والمعلمات.", show_alert=True)
-            return
-    if action == "close_list":
-        with connect() as con:
-            con.execute("UPDATE reading_lists SET is_open = 0 WHERE id = ?", (list_id,))
-        await query.answer("🔒 تم إغلاق القائمة.")
-        await refresh_panel(query.message, list_id)
-        return
-    if action == "open_list":
-        with connect() as con:
-            con.execute("UPDATE reading_lists SET is_open = 1 WHERE id = ?", (list_id,))
-        await query.answer("🔓 تم فتح القائمة.")
-        await refresh_panel(query.message, list_id)
-        return
+        await query.message.reply_document(document=file_id, caption=f"📖 {title}\n📚 {mat}")
+    except:
+        await query.message.reply_photo(photo=file_id, caption=f"📖 {title}\n📚 {mat}")
 
-def main():
-    if not TOKEN or TOKEN == "حطي التوكن هنا":
-        raise RuntimeError("ضعي رمز البوت الحقيقي في TOKEN أولًا.")
-    init_db()
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler("myid", myid))
-    app.add_handler(CommandHandler("post", post))
-    app.add_handler(CommandHandler("list_now", current_list))
-    app.add_handler(CommandHandler("list_first", previous_list))
-    app.add_handler(CommandHandler("archives", archives))
-    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^/القائمة_(الحالية|السابقة)$"), arabic_commands))
-    app.add_handler(CallbackQueryHandler(handle_buttons))
-    print("🌿 بوت ورشيات طريق التوبة يعمل الآن...")
-    app.run_polling()
+async def ask_add_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    i = int(query.data.split(":", 1)[1])
+    mat = MATERIALS[i]
+    if not await is_admin(context, query.message.chat.id, query.from_user.id, query.message.chat.type):
+        await query.message.reply_text("هذا الأمر للمشرفات فقط.")
+        return
+    context.user_data["waiting_mat"] = mat
+    context.user_data["waiting_type"] = "book"
+    context.user_data["waiting_chat"] = query.message.chat.id
+    await query.message.reply_text(f"ابعتي الـ PDF الآن لمادة: {mat}\nوفي التعليق اكتبي عنوان الكتاب فقط")
 
-flask_app = Flask(__name__)
-@flask_app.route('/')
-def home():
-    return "Bot is running"
-def run_flask():
-    flask_app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-threading.Thread(target=run_flask, daemon=True).start()
+async def ask_add_img(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    i = int(query.data.split(":", 1)[1])
+    mat = MATERIALS[i]
+    if not await is_admin(context, query.message.chat.id, query.from_user.id, query.message.chat.type):
+        await query.message.reply_text("هذا الأمر للمشرفات فقط.")
+        return
+    context.user_data["waiting_mat"] = mat
+    context.user_data["waiting_type"] = "img"
+    context.user_data["waiting_chat"] = query.message.chat.id
+    await query.message.reply_text(f"ابعتي الصورة الآن لمادة: {mat}\nوفي التعليق اكتبي عنوان البطاقة فقط")
+
+async def receive_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(context, update.effective_chat.id, update.effective_user.id, update.effective_chat.type):
+        return
+    mat = context.user_data.get("waiting_mat")
+    typ = context.user_data.get("waiting_type")
+    chat_id = context.user_data.get("waiting_chat", update.effective_chat.id)
+    if not mat:
+        return
+    books = get_books(chat_id)
+    if update.message.document and typ == "book":
+        title = (update.message.caption or "").strip()
+        if not title:
+            await update.message.reply_text("اكتبي في التعليق عنوان الكتاب")
+            return
+        books.setdefault(mat, {})[title] = update.message.document.file_id
+        save_all(all_books)
+        context.user_data["waiting_mat"] = None
+        await update.message.reply_text(f"تمت الإضافة ✅\n📚 {mat}\n📖 {title}\n\nاكتبي /maktaba باش تشوفيها - راح تبان في الرمادية والملونة تاع نفس المجموعة")
+    elif update.message.photo and typ == "img":
+        title = (update.message.caption or "").strip()
+        if not title:
+            await update.message.reply_text("اكتبي في التعليق عنوان البطاقة")
+            return
+        file_id = update.message.photo[-1].file_id
+        books.setdefault(mat, {})[title] = file_id
+        save_all(all_books)
+        context.user_data["waiting_mat"] = None
+        await update.message.reply_text(f"تمت إضافة البطاقة ✅\n📚 {mat}\n🖼 {title}\n\nاكتبي /maktaba باش تشوفيها")
+
 if __name__ == "__main__":
-    import asyncio
-    asyncio.set_event_loop(asyncio.new_event_loop())
-    main()
+    print("Starting bot...", flush=True)
+    try:
+        threading.Thread(target=run_flask, daemon=True).start()
+        app = ApplicationBuilder().token(TOKEN).build()
+        app.add_handler(CommandHandler("maktaba", maktaba))
+        app.add_handler(CallbackQueryHandler(show_help, pattern="^help$"))
+        app.add_handler(CallbackQueryHandler(back_main, pattern="^back_main$"))
+        app.add_handler(CallbackQueryHandler(show_normal, pattern="^show_normal$"))
+        app.add_handler(CallbackQueryHandler(show_mat, pattern="^m:"))
+        app.add_handler(CallbackQueryHandler(back_home, pattern="^home$"))
+        app.add_handler(CallbackQueryHandler(send_book, pattern="^b:"))
+        app.add_handler(CallbackQueryHandler(ask_add_book, pattern="^ab:"))
+        app.add_handler(CallbackQueryHandler(ask_add_img, pattern="^ai:"))
+        app.add_handler(MessageHandler(filters.Document.ALL | filters.PHOTO, receive_file))
+        print("Handlers added", flush=True)
+        app.run_polling()
+    except Exception as e:
+        print(f"ERROR: {e}", flush=True)
+        traceback.print_exc()
